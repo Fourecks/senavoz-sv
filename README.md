@@ -1,51 +1,33 @@
 # SeñaVoz SV
 
-Prototipo web local para reconocer un vocabulario pequeño y personalizable de señas estáticas, mostrar texto y reproducirlo en voz. No traduce LESSA completa.
+Aplicación web para convertir un vocabulario personalizado de Lengua de Señas Salvadoreña (LESSA) en texto y voz. Reconoce posturas y movimientos breves que hayas entrenado. La traducción de conversaciones continuas queda fuera del prototipo.
 
-## Requisitos
+[Abrir SeñaVoz SV en GitHub Pages](https://fourecks.github.io/senavoz-sv/)
 
-- macOS, Windows o Linux
-- Node.js 22.12 o posterior
-- Chrome recomendado
-- Conexión a internet la primera vez para cargar los archivos de MediaPipe y el modelo de detección de manos
+## Cómo entrenar una seña
+
+1. Abre **Catálogo LESSA**, busca un término y selecciónalo. La app lo agrega a tu biblioteca y deja lista la captura. Para una seña personal, crea una etiqueta en **Configurar señas**.
+2. Activa la cámara y elige cuántas manos usa la seña. Selecciona **Postura** si basta la forma final o **Movimiento** si importa la trayectoria o el cambio de forma de los dedos.
+3. Pulsa **Capturar en 3 segundos**. Para una postura, mantenla quieta al final de la cuenta. Para un movimiento, prepara la posición inicial y haz la seña una vez cuando aparezca **Grabando**. La grabación dura aproximadamente 1,8 segundos.
+4. Guarda varias repeticiones y prueba desde **Reconocer**. Para señas que dependen de la ubicación junto al rostro, activa **Usar la posición respecto al rostro**.
+5. Si la cámara se activa con demasiados gestos, selecciona **Preciso**. **Ágil** es el ajuste inicial y confirma antes las coincidencias claras.
+
+## Catálogo, biblioteca y privacidad
+
+- El sitio incluye **31 etiquetas y 365 ejemplos de postura** compartidos por el autor. **Solo entrenadas** en el catálogo reúne las señas con ejemplos que el reconocedor puede usar, incluidas las personales.
+- El catálogo reúne 103 términos de práctica y enlaza al [diccionario DEES-LESSA de la Universidad de El Salvador](https://editorial.ues.edu.sv/dees-lessa/). Los recursos de consulta sirven como referencia. Cada entrada necesita capturas para que se pueda reconocer.
+- La cámara se procesa en el navegador. Los ejemplos nuevos se guardan en IndexedDB como coordenadas. Los de movimiento guardan una secuencia corta de puntos, sin fotos ni video.
+- Usa **Configurar señas → Exportar copia** para trasladar tus ejemplos. **Importar copia** los combina con tu biblioteca. Los archivos con ejemplos de postura de versiones anteriores siguen siendo compatibles.
 
 ## Arranque local
 
+Requiere Node.js 22.12 o posterior, un navegador con cámara y conexión para cargar los modelos de MediaPipe. Chrome es el navegador recomendado.
+
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
-Abre `http://localhost:5173`. El navegador pedirá permiso para usar la cámara. Para parar el servidor, vuelve a Terminal y presiona `Control + C`.
+Abre [localhost:5173](http://localhost:5173) y concede permiso para la cámara. Para compilar usa `npm run build`. GitHub Pages se actualiza con los cambios en `main`.
 
-## Uso
-
-1. Entra en **Configurar señas** y crea una etiqueta con el texto que se mostrará y pronunciará.
-2. Con la cámara activa, selecciona la etiqueta y elige una o dos manos. Pulsa **Capturar en 3 segundos** y mantén la seña quieta hasta que termine la cuenta. Haz repeticiones separadas.
-3. Agrega varias repeticiones de cada seña. Los ejemplos quedan en IndexedDB de ese navegador.
-4. En **Reconocer**, muestra una seña y revisa el texto sugerido.
-5. Cuando la app reconoce la seña, pronuncia el texto automáticamente. Puedes pasar a otra seña aprendida sin retirar la mano. Puedes desactivar esta opción y usar **Hablar** cuando quieras.
-
-## Datos y límites
-
-- El video no se guarda ni se envía a un servidor.
-- El reconocimiento compara landmarks de la mano con los ejemplos capturados en ese mismo navegador.
-- La calibración queda personalizada a las personas y condiciones usadas para grabar ejemplos.
-- Reconoce posturas estáticas de una o dos manos. Para señas que se distinguen por su ubicación, activa **Usar la posición respecto al rostro**. Para **René** esta opción ya está activada. Graba la R junto a tus lentes y conserva tus ejemplos de la R normal por separado.
-- Consulta `docs/plan.md` para alcance, arquitectura, criterios de aceptación y documentación prevista.
-
-## Desarrollo
-
-```bash
-npm run build
-```
-
-La arquitectura inicial usa React + TypeScript + Vite, MediaPipe Tasks Vision, un k-NN pequeño implementado en TypeScript, IndexedDB y la Web Speech API.
-
-
-## Catálogo y copias
-
-- **Catálogo LESSA** agrupa términos para consultar y preparar etiquetas. Enlaza al diccionario DEES-LESSA de la Universidad de El Salvador y a recursos de práctica. Sus entradas requieren ejemplos grabados para que la cámara pueda reconocerlas.
-- El sitio público trae una biblioteca inicial de 31 etiquetas y 365 ejemplos compartidos por el autor. Son coordenadas de la postura, sin fotos ni videos. Se incorporan una sola vez a cada navegador.
-- **Configurar señas → Exportar copia** descarga la biblioteca de ese navegador. **Importar copia** combina las etiquetas y ejemplos con los que ya existen. No los reemplaza.
-- El modo **Ágil** confirma rápido las coincidencias claras y espera un poco más cuando la postura es dudosa. Usa **Preciso** para requerir una postura más estable y reducir activaciones accidentales.
+La app usa React, TypeScript, Vite, MediaPipe, IndexedDB y la síntesis de voz del navegador. Compara posturas con los ejemplos guardados y alinea las secuencias de movimiento para tolerar pequeñas variaciones de velocidad. Consulta `docs/plan.md` para el alcance inicial.

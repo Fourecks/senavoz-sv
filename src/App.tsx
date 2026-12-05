@@ -6,6 +6,9 @@ import { formatSpeechText } from './lib/speech';
 import { emptyCandidate, forgetUnseen, isStable, observeSign } from './lib/stability';
 import { downloadBackup, parseBackup } from './lib/backup';
 import Catalog from './Catalog';
+import {
+  compileMotion, keepMotionFrame, matchMotion, motionFrame, movingRecently, MOTION_RECORD_MS, type MotionFrame,
+} from './lib/motion';
 
 const AUTO_SPEAK_DEFAULT = true;
 const TASKS_WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm';
@@ -28,6 +31,10 @@ export default function App() {
   const candidateRef = useRef(emptyCandidate());
   const sensitivityRef = useRef<RecognitionSensitivity>('responsive');
   const captureFramesRef = useRef<CaptureFrame[]>([]);
+  const motionFramesRef = useRef<MotionFrame[]>([]);
+  const motionSamplesRef = useRef<SignSample[]>([]);
+  const motionEndPoseRef = useRef<number[] | null>(null);
+  const lastMotionSearchRef = useRef(-Infinity);
   const captureTimerRef = useRef<number | null>(null);
   const lastRecognizedIdRef = useRef<string | null>(null);
   const missingFramesRef = useRef(0);
@@ -45,6 +52,7 @@ export default function App() {
   const [modelError, setModelError] = useState('');
   const [handSeen, setHandSeen] = useState(false);
   const [handName, setHandName] = useState('');
+  const [captureKind, setCaptureKind] = useState<'pose' | 'motion'>('pose');
   const [captureHandCount, setCaptureHandCount] = useState<1 | 2>(1);
   const [useFacePosition, setUseFacePosition] = useState(false);
   const [faceStatus, setFaceStatus] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -92,7 +100,10 @@ export default function App() {
   useEffect(() => { autoSpeakRef.current = autoSpeak; }, [autoSpeak]);
   useEffect(() => { modeRef.current = mode; }, [mode]);
   useEffect(() => { signsRef.current = signs; }, [signs]);
-  useEffect(() => { samplesRef.current = samples; }, [samples]);
+  useEffect(() => {
+    samplesRef.current = samples.filter((sample) => !sample.motion);
+    motionSamplesRef.current = samples.filter((sample) => sample.motion);
+  }, [samples]);
 
   const speak = useCallback((text: string, interrupt = true) => {
     if (!('speechSynthesis' in window)) {
@@ -139,7 +150,7 @@ export default function App() {
     setCaptureSeconds(null);
   }, []);
 
-  useEffect(() => cancelCapture, [cancelCapture, mode, stream, selectedSignId, captureHandCount, captureFacePosition]);
+  useEffect(() => cancelCapture, [cancelCapture, mode, stream, selectedSignId, captureHandCount, captureFacePosition, captureKind]);
 
   const stopCamera = useCallback(() => {
     cancelCapture();
@@ -153,6 +164,8 @@ export default function App() {
     setModelStatus('off');
     setHandSeen(false);
     captureFramesRef.current = [];
+    motionFramesRef.current = [];
+    motionEndPoseRef.current = null;
     setRecognized(null);
     setStatusMessage('Cámara detenida.');
     window.speechSynthesis?.cancel();
@@ -178,7 +191,7 @@ export default function App() {
             runningMode: 'VIDEO',
             numHands: 2,
             minHandDetectionConfidence: 0.45,
-            minHandPresenceConfidence: 0.5,
+            minHandPresenceConfidence: 0.45,
             minTrackingConfidence: 0.4,
           });
         } catch {
@@ -187,7 +200,7 @@ export default function App() {
             runningMode: 'VIDEO',
             numHands: 2,
             minHandDetectionConfidence: 0.45,
-            minHandPresenceConfidence: 0.5,
+            minHandPresenceConfidence: 0.45,
             minTrackingConfidence: 0.4,
           });
         }
@@ -211,6 +224,16 @@ export default function App() {
         }).catch(() => {
           if (!cancelled) setFaceStatus('error');
         });
+
+        const showRecognition = (sign: Sign) => {
+          if (lastRecognizedIdRef.current === sign.id) return;
+          lastRecognizedIdRef.current = sign.id;
+          setRecognized(sign);
+          setStatusMessage(autoSpeakRef.current
+            ? 'Seña reconocida.'
+            : 'Seña reconocida. Pulsa Hablar para escucharla.');
+          if (autoSpeakRef.current) speak(sign.utterance, false);
+        };
 
         const loop = () => {
           if (cancelled) return;
@@ -258,6 +281,10 @@ export default function App() {
             }
             const faceOffset = face && describeFaceOffset(hands, face, width / height);
             if (features) {
+              if (modeRef.current === 'setup' || motionSamplesRef.current.length) {
+                const frame = motionFrame(hands, features, now, width / height, faceOffset);
+                motionFramesRef.current = keepMotionFrame(motionFramesRef.current, frame);
+              }
               captureFramesRef.current = captureFramesRef.current.filter(
                 (frame) => frame.count === hands.length && now - frame.time <= CAPTURE_WINDOW_MS,
               );
@@ -287,24 +314,42 @@ export default function App() {
             }
             if (modeRef.current === 'recognize') {
               const sensitivity = sensitivityRef.current;
-              const prediction = predictHands(
+              const motionSamples = motionSamplesRef.current;
+              const history = motionFramesRef.current;
+              const moving = motionSamples.length > 0 && movingRecently(history, now);
+              let motionSign: Sign | null = null;
+              const latestMotionFrame = history.at(-1);
+              if (motionSamples.length && !moving && history.length >= 5 && latestMotionFrame
+                && now - latestMotionFrame.time < 120 && now - lastMotionSearchRef.current >= 120) {
+                lastMotionSearchRef.current = now;
+                motionSign = matchMotion(history, signsRef.current, motionSamples, sensitivity);
+              }
+
+              if (motionSign) {
+                showRecognition(motionSign);
+                motionEndPoseRef.current = features;
+                motionFramesRef.current = [];
+                candidateRef.current = emptyCandidate();
+              }
+              const endPose = motionEndPoseRef.current;
+              if (endPose && features && rmsDistance(features, endPose) > 0.15) {
+                motionEndPoseRef.current = null;
+              }
+              const allowPose = !moving && !motionSign && !motionEndPoseRef.current;
+              if (moving) candidateRef.current = emptyCandidate();
+              const prediction = allowPose ? predictHands(
                 hands, features, faceOffset, face, width / height, signsRef.current, samplesRef.current, sensitivity,
-              );
+              ) : null;
               if (prediction) {
                 const candidate = observeSign(candidateRef.current, prediction, now, sensitivity);
                 candidateRef.current = candidate;
                 if (isStable(candidate, now, sensitivity) && prediction.sign.id !== lastRecognizedIdRef.current) {
-                  lastRecognizedIdRef.current = prediction.sign.id;
-                  setRecognized(prediction.sign);
-                  setStatusMessage(autoSpeakRef.current
-                    ? 'Seña reconocida.'
-                    : 'Seña reconocida. Pulsa Hablar para escucharla.');
-                  if (autoSpeakRef.current) speak(prediction.sign.utterance, false);
+                  showRecognition(prediction.sign);
                 }
               } else {
                 candidateRef.current = forgetUnseen(candidateRef.current, now);
-                if (!candidateRef.current.id) {
-                  setStatusMessage(samplesRef.current.length
+                if (allowPose && !candidateRef.current.id) {
+                  setStatusMessage(samplesRef.current.length || motionSamples.length
                     ? 'Mano visible. Todavía no hay una coincidencia clara.'
                     : 'Configura al menos una seña para empezar.');
                 }
@@ -317,6 +362,8 @@ export default function App() {
             setHandName('');
             if (missingFramesRef.current >= 5 && now - candidateRef.current.lastSeen > 160) {
               candidateRef.current = emptyCandidate();
+              motionFramesRef.current = [];
+              motionEndPoseRef.current = null;
               lastRecognizedIdRef.current = null;
               setRecognized(null);
               setStatusMessage('No se detectan manos. Colócalas dentro del marco.');
@@ -353,17 +400,27 @@ export default function App() {
     setMode('catalog');
   };
 
-  const practiceCatalogSign = (label: string) => {
+  const practiceCatalogSign = async (label: string) => {
     const existing = signs.find((sign) => labelKey(sign.label) === labelKey(label));
-    setUseFacePosition(false);
-    if (existing) {
-      setSelectedSignId(existing.id);
-    } else {
-      setNewLabel(label);
-      setNewUtterance('');
+    setSaving(true);
+    try {
+      const sign = existing ?? { id: crypto.randomUUID(), label, utterance: label, createdAt: Date.now() };
+      if (!existing) {
+        await saveSign(sign);
+        await refreshLibrary();
+      }
+      setSelectedSignId(sign.id);
+      setUseFacePosition(false);
+      const recordings = samples.filter((sample) => sample.signId === sign.id);
+      setCaptureKind(recordings.length && recordings.every((sample) => sample.motion) ? 'motion' : 'pose');
+      setCaptureHandCount(recordings[0]?.features.length === 129 ? 2 : 1);
+      setMode('setup');
+      window.requestAnimationFrame(() => document.getElementById('sign-select')?.focus());
+    } catch {
+      setNotice('No se pudo agregar la seña a la biblioteca.');
+    } finally {
+      setSaving(false);
     }
-    setMode('setup');
-    window.requestAnimationFrame(() => document.getElementById(existing ? 'sign-select' : 'sign-label')?.focus());
   };
 
   const importBackup = async (file: File) => {
@@ -400,13 +457,14 @@ export default function App() {
     setNotice(`Se creó “${label}”. Ahora graba varios ejemplos separados.`);
   };
 
-  const saveCapturedSample = async (sign: Sign, frame: CaptureFrame) => {
+  const saveCapturedSample = async (sign: Sign, frame: Pick<CaptureFrame, 'features' | 'faceOffset' | 'hand'>, motion?: number[][]) => {
     setSaving(true);
     try {
       const sample: SignSample = {
         id: crypto.randomUUID(),
         signId: sign.id,
         features: frame.features,
+        motion,
         faceOffset: frame.faceOffset,
         hand: frame.hand,
         createdAt: Date.now(),
@@ -433,6 +491,27 @@ export default function App() {
       const seconds = Math.ceil((deadline - now) / 1000);
       if (seconds > 0) {
         setCaptureSeconds(seconds);
+        return;
+      }
+
+      if (captureKind === 'motion') {
+        if (now - deadline < MOTION_RECORD_MS) {
+          setCaptureSeconds(0);
+          return;
+        }
+
+        cancelCapture();
+        const frames = motionFramesRef.current.filter((frame) =>
+          frame.time >= deadline - 120 && frame.features.length === (captureHandCount === 2 ? 129 : 63),
+        );
+        const clip = compileMotion(frames, captureFacePosition);
+        const last = frames.at(-1);
+        if (!clip || !last) {
+          setNotice('No se captó el movimiento completo. Empieza al ver «Grabando», mueve las manos y mantenlas visibles.');
+          return;
+        }
+        const hand = captureHandCount === 2 ? 'Dos manos' : last.side === 'Left' ? 'Mano izquierda' : 'Mano derecha';
+        void saveCapturedSample(sign, { features: last.features, faceOffset: clip.face, hand }, clip.frames);
         return;
       }
 
@@ -496,6 +575,8 @@ export default function App() {
   const clearRecognition = () => {
     lastRecognizedIdRef.current = null;
     candidateRef.current = emptyCandidate();
+    motionFramesRef.current = [];
+    motionEndPoseRef.current = null;
     setRecognized(null);
     setStatusMessage('Listo para reconocer otra seña.');
   };
@@ -520,14 +601,15 @@ export default function App() {
           <p className="eyebrow">APOYO DE COMUNICACIÓN · LESSA</p>
           <h1>{mode === 'recognize' ? 'Seña a texto y voz' : mode === 'setup' ? 'Agrega tus señas' : 'Catálogo LESSA'}</h1>
           {mode !== 'catalog' && <p className="intro-copy">{mode === 'recognize'
-            ? 'Muestra una seña estática frente a la cámara para convertirla en texto y voz.'
+            ? 'Haz una seña entrenada frente a la cámara para convertirla en texto y voz.'
             : 'Crea una etiqueta y graba ejemplos de cómo haces esa seña. Se guardan en este navegador.'}</p>}
         </div>
-        <div className="prototype-note"><strong>Prototipo experimental</strong><span>Reconoce posturas de la biblioteca entrenada. El catálogo reúne material de consulta y práctica.</span></div>
+        <div className="prototype-note"><strong>Prototipo experimental</strong><span>Reconoce posturas y movimientos de la biblioteca entrenada. El catálogo reúne material de consulta y práctica.</span></div>
       </section>
 
       {mode === 'catalog'
-        ? <Catalog signs={signs} sampleCounts={sampleCounts} onPractice={practiceCatalogSign} />
+        ? <Catalog signs={signs} sampleCounts={sampleCounts} busy={saving}
+            onPractice={(label) => void practiceCatalogSign(label)} />
         : <div className="workspace">
         <section className="camera-card" aria-label="Cámara y reconocimiento">
           <div className="section-heading">
@@ -539,8 +621,9 @@ export default function App() {
               <video ref={videoRef} autoPlay playsInline muted />
               <canvas ref={canvasRef} aria-hidden="true" />
               {captureSeconds !== null && <div className="camera-countdown" role="status">
-                <strong>{captureSeconds}</strong>
-                <span>{captureHandCount === 2 ? 'Muestra las dos manos' : 'Muestra una mano'}</span>
+                <strong>{captureSeconds === 0 ? 'Grabando' : captureSeconds}</strong>
+                <span>{captureSeconds === 0 ? 'Haz el movimiento ahora'
+                  : captureHandCount === 2 ? 'Muestra las dos manos' : 'Muestra una mano'}</span>
               </div>}
               {!handSeen && <div className="camera-hint"><span className="hand-icon">✋</span><span>{modelStatus === 'loading' ? 'Preparando cámara…' : 'Coloca las manos dentro del marco'}</span></div>}
               <div className={`hand-status ${handSeen ? 'seen' : ''}`}><i />{handSeen ? handName : 'Sin manos detectadas'}</div>
@@ -594,7 +677,7 @@ export default function App() {
 
       {mode === 'setup' && <section className="setup-card">
         <div className="section-heading setup-heading">
-          <div><span className="step-number">03</span><div><h2>Configuración de la biblioteca</h2><p>Una etiqueta corresponde a una seña estática. Graba repeticiones separadas.</p></div></div>
+          <div><span className="step-number">03</span><div><h2>Configuración de la biblioteca</h2><p>Graba varias repeticiones de la postura o del movimiento.</p></div></div>
           <div className="library-controls">
             <button className="button secondary" disabled={!signs.length || saving}
               onClick={() => downloadBackup({ version: 1, signs, samples })}>Exportar copia</button>
@@ -618,7 +701,7 @@ export default function App() {
             <label htmlFor="sign-utterance">Texto que se mostrará y dirá</label>
             <input id="sign-utterance" value={newUtterance} onChange={(event) => setNewUtterance(event.target.value)} placeholder="Si se deja vacío, usa la etiqueta" maxLength={100} />
             <button className="button primary form-button" type="submit">Crear etiqueta</button>
-            <p className="form-help">Elige señas estáticas que una persona conocedora de LESSA haya validado.</p>
+            <p className="form-help">Usa señas que una persona conocedora de LESSA haya validado.</p>
           </form>
 
           <div className="capture-panel">
@@ -628,6 +711,12 @@ export default function App() {
               <select id="sign-select" disabled={captureSeconds !== null || saving} value={selectedSignId} onChange={(event) => setSelectedSignId(event.target.value)}>
                 <option value="" disabled>Selecciona una seña</option>
                 {signs.map((sign) => <option key={sign.id} value={sign.id}>{sign.label} — {sampleCounts.get(sign.id) ?? 0} ejemplos</option>)}
+              </select>
+              <label htmlFor="capture-kind">Tipo de seña</label>
+              <select id="capture-kind" value={captureKind} disabled={captureSeconds !== null || saving}
+                onChange={(event) => setCaptureKind(event.target.value === 'motion' ? 'motion' : 'pose')}>
+                <option value="pose">Postura</option>
+                <option value="motion">Movimiento</option>
               </select>
               <label htmlFor="capture-hand-count">Manos en esta seña</label>
               <select id="capture-hand-count" value={captureHandCount} disabled={captureSeconds !== null || saving}
@@ -645,9 +734,11 @@ export default function App() {
               {captureFacePosition && faceStatus !== 'ready' && <p className="form-help" role="status">
                 {faceStatus === 'loading' ? 'Preparando el detector del rostro…' : 'No se pudo cargar el detector del rostro. Reinicia la cámara para intentarlo de nuevo.'}
               </p>}
-              <p className="capture-instructions">Inicia la cuenta y mantén la seña quieta hasta que termine. Repite para agregar más ejemplos.</p>
+              <p className="capture-instructions">{captureKind === 'motion'
+                ? 'Coloca las manos en la posición inicial. Cuando aparezca «Grabando», haz el movimiento una vez.'
+                : 'Inicia la cuenta y mantén la seña quieta hasta que termine. Repite para agregar más ejemplos.'}</p>
               {captureSeconds !== null
-                ? <button className="button secondary capture-button" onClick={cancelCapture}>Cancelar captura ({captureSeconds})</button>
+                ? <button className="button secondary capture-button" onClick={cancelCapture}>Cancelar {captureSeconds === 0 ? 'grabación' : 'captura (' + captureSeconds + ')'}</button>
                 : <button className="button primary capture-button" onClick={startCapture}
                     disabled={!selectedSign || modelStatus !== 'ready' || saving || (captureFacePosition && faceStatus !== 'ready')}>
                     {saving ? 'Guardando…' : 'Capturar en 3 segundos'}

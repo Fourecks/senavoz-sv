@@ -151,7 +151,7 @@ function classify(
   const nearestBySign = new Map<string, number[]>();
   for (const sample of samples) {
     const sign = signById.get(sample.signId);
-    if (!sign || sample.features.length !== features.length) continue;
+    if (!sign || sample.motion || sample.features.length !== features.length) continue;
     if (faceOffset) {
       if (!sample.faceOffset) continue;
     } else if (sample.faceOffset || sign.nearFace) {

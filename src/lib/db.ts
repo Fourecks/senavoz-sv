@@ -10,6 +10,7 @@ export type SignSample = {
   id: string;
   signId: string;
   features: number[];
+  motion?: number[][];
   faceOffset?: number[];
   hand: string;
   createdAt: number;

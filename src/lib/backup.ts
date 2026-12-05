@@ -1,3 +1,4 @@
+import { MOTION_POINTS } from './motion';
 import type { LibraryBackup, Sign, SignSample } from './db';
 
 function record(value: unknown): value is Record<string, unknown> {
@@ -18,10 +19,16 @@ function sign(value: unknown): value is Sign {
     && Number.isFinite(value.createdAt) && (value.nearFace === undefined || typeof value.nearFace === 'boolean');
 }
 
+function motion(value: unknown, featureLength: number): boolean {
+  if (!Array.isArray(value) || value.length !== MOTION_POINTS) return false;
+  return value.every((frame) => vector(frame, [featureLength === 63 ? 65 : 133]));
+}
+
 function sample(value: unknown): value is SignSample {
   return record(value) && isText(value.id, 120) && isText(value.signId, 120) && isText(value.hand, 40)
     && Number.isFinite(value.createdAt) && vector(value.features, [63, 129])
-    && (value.faceOffset === undefined || vector(value.faceOffset, [value.features.length === 63 ? 2 : 4]));
+    && (value.faceOffset === undefined || vector(value.faceOffset, [value.features.length === 63 ? 2 : 4]))
+    && (value.motion === undefined || motion(value.motion, value.features.length));
 }
 
 export function parseBackup(value: unknown): LibraryBackup {
