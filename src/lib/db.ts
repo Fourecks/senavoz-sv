@@ -18,14 +18,16 @@ export type SignSample = {
 type StoreName = 'signs' | 'samples';
 
 const DB_NAME = 'senavoz-local';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, DB_VERSION);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = (event) => {
       const db = request.result;
       if (!db.objectStoreNames.contains('signs')) db.createObjectStore('signs', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('metadata')) db.createObjectStore('metadata');
+      if (event.oldVersion >= 2) return;
       const signs = request.transaction!.objectStore('signs');
       const existing = signs.getAll();
       existing.onsuccess = () => {
@@ -112,6 +114,66 @@ export async function clearLibrary(): Promise<void> {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error('No se pudo borrar la biblioteca.'));
       tx.onabort = () => reject(tx.error ?? new Error('Se canceló el borrado.'));
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export type LibraryBackup = { version: 1; signs: Sign[]; samples: SignSample[] };
+
+export const labelKey = (label: string) => label.trim().normalize('NFC').toLocaleLowerCase('es');
+
+export async function mergeLibrary(backup: LibraryBackup, seed?: string): Promise<{ signs: number; samples: number }> {
+  const db = await openDb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(['signs', 'samples', 'metadata'], 'readwrite');
+      const signs = tx.objectStore('signs');
+      const samples = tx.objectStore('samples');
+      const metadata = tx.objectStore('metadata');
+      const allSigns = signs.getAll();
+      const sampleIds = samples.getAllKeys();
+      const alreadyLoaded = seed ? metadata.get(seed) : null;
+      const added = { signs: 0, samples: 0 };
+      const merge = () => {
+        if (allSigns.readyState !== 'done' || sampleIds.readyState !== 'done') return;
+        if (alreadyLoaded && (alreadyLoaded.readyState !== 'done' || alreadyLoaded.result)) return;
+
+        const labels = new Map((allSigns.result as Sign[]).map((sign) => [labelKey(sign.label), sign]));
+        const signIds = new Set((allSigns.result as Sign[]).map((sign) => sign.id));
+        const ids = new Map<string, string>();
+        for (const incoming of backup.signs) {
+          const key = labelKey(incoming.label);
+          const existing = labels.get(key);
+          if (existing) {
+            ids.set(incoming.id, existing.id);
+            continue;
+          }
+          const id = signIds.has(incoming.id) ? crypto.randomUUID() : incoming.id;
+          const sign = { ...incoming, id };
+          signs.add(sign);
+          ids.set(incoming.id, id);
+          signIds.add(id);
+          labels.set(key, sign);
+          added.signs += 1;
+        }
+        const knownSamples = new Set(sampleIds.result);
+        for (const sample of backup.samples) {
+          const signId = ids.get(sample.signId);
+          if (!signId || knownSamples.has(sample.id)) continue;
+          samples.add({ ...sample, signId });
+          knownSamples.add(sample.id);
+          added.samples += 1;
+        }
+        if (seed) metadata.put(true, seed);
+      };
+
+      allSigns.onsuccess = merge;
+      sampleIds.onsuccess = merge;
+      if (alreadyLoaded) alreadyLoaded.onsuccess = merge;
+      tx.oncomplete = () => resolve(added);
+      tx.onabort = () => reject(tx.error ?? new Error('No se pudo combinar la biblioteca.'));
     });
   } finally {
     db.close();

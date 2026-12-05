@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FaceLandmarker, FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
-import { clearLibrary, deleteSign, listSamples, listSigns, saveSample, saveSign, type Sign, type SignSample } from './lib/db';
+import { clearLibrary, deleteSign, labelKey, listSamples, listSigns, mergeLibrary, saveSample, saveSign, type Sign, type SignSample } from './lib/db';
 import { describeFaceOffset, describeHands, predictHands, rmsDistance } from './lib/classifier';
 import { formatSpeechText } from './lib/speech';
+import { downloadBackup, parseBackup } from './lib/backup';
+import Catalog from './Catalog';
 
 const AUTO_SPEAK_DEFAULT = true;
 const TASKS_WASM = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm';
@@ -10,7 +12,11 @@ const FACE_MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmar
 const HAND_MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 const HAND_LINES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
 
-type Mode = 'recognize' | 'setup';
+type Mode = 'recognize' | 'setup' | 'catalog';
+
+const emptyCandidate = () => ({ id: '', count: 0, since: 0, lastSeen: 0, position: [] as number[] });
+const STABLE_SIGN_MS = 340;
+const MAX_MOTION = 0.014;
 type CaptureFrame = { features: number[]; faceOffset?: number[]; hand: string; count: number; time: number };
 
 const CAPTURE_DELAY_MS = 3000;
@@ -21,7 +27,7 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const landmarkerRef = useRef<HandLandmarker | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
-  const candidateRef = useRef({ id: '', count: 0, since: 0, lastSeen: 0 });
+  const candidateRef = useRef(emptyCandidate());
   const captureFramesRef = useRef<CaptureFrame[]>([]);
   const captureTimerRef = useRef<number | null>(null);
   const lastRecognizedIdRef = useRef<string | null>(null);
@@ -54,6 +60,7 @@ export default function App() {
   const [autoSpeak, setAutoSpeak] = useState(AUTO_SPEAK_DEFAULT);
   const [notice, setNotice] = useState('');
   const [saving, setSaving] = useState(false);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   const selectedSign = signs.find((sign) => sign.id === selectedSignId) ?? null;
   const captureFacePosition = Boolean(selectedSign?.nearFace || useFacePosition);
@@ -75,7 +82,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    refreshLibrary().catch(() => setNotice('No se pudo abrir el almacenamiento local del navegador.'));
+    void import('./data/starter-library.json')
+      .then(({ default: library }) => mergeLibrary(parseBackup(library), 'initial-library-v1'))
+      .catch(() => setNotice('No se pudo cargar la biblioteca inicial.'))
+      .then(refreshLibrary)
+      .catch(() => setNotice('No se pudo abrir el almacenamiento local del navegador.'));
   }, [refreshLibrary]);
 
   useEffect(() => { autoSpeakRef.current = autoSpeak; }, [autoSpeak]);
@@ -136,7 +147,7 @@ export default function App() {
     streamRef.current = null;
     setStream(null);
     lastRecognizedIdRef.current = null;
-    candidateRef.current = { id: '', count: 0, since: 0, lastSeen: 0 };
+    candidateRef.current = emptyCandidate();
     missingFramesRef.current = 0;
     lastFrameTimeRef.current = -1;
     setModelStatus('off');
@@ -277,15 +288,20 @@ export default function App() {
             if (modeRef.current === 'recognize') {
               const prediction = predictHands(hands, features, faceOffset, face, width / height, signsRef.current, samplesRef.current);
               if (prediction) {
+                const position = [...hands].sort((a, b) => a.side.localeCompare(b.side)).flatMap(({ points }) =>
+                  [0, 5, 8, 12, 17, 20].flatMap((index) => [points[index].x, points[index].y]),
+                );
                 const candidate = candidateRef.current;
-                if (candidate.id === prediction.sign.id && now - candidate.lastSeen <= 160) {
+                const stable = candidate.id === prediction.sign.id && now - candidate.lastSeen <= 150
+                  && rmsDistance(position, candidate.position) <= MAX_MOTION;
+                if (stable) {
                   candidate.count += 1;
                   candidate.lastSeen = now;
                 } else {
-                  candidateRef.current = { id: prediction.sign.id, count: 1, since: now, lastSeen: now };
+                  candidateRef.current = { id: prediction.sign.id, count: 1, since: now, lastSeen: now, position };
                 }
-                if (candidateRef.current.count >= 5
-                  && now - candidateRef.current.since >= 150
+                if (candidateRef.current.count >= 6
+                  && now - candidateRef.current.since >= STABLE_SIGN_MS
                   && prediction.sign.id !== lastRecognizedIdRef.current) {
                   lastRecognizedIdRef.current = prediction.sign.id;
                   setRecognized(prediction.sign);
@@ -295,8 +311,8 @@ export default function App() {
                   if (autoSpeakRef.current) speak(prediction.sign.utterance, false);
                 }
               } else {
-                if (now - candidateRef.current.lastSeen > 160) {
-                  candidateRef.current = { id: '', count: 0, since: 0, lastSeen: 0 };
+                if (now - candidateRef.current.lastSeen > 150) {
+                  candidateRef.current = emptyCandidate();
                 }
                 if (!lastRecognizedIdRef.current) {
                   setStatusMessage(samplesRef.current.length ? 'No estoy seguro. Prueba otra vez o agrega ejemplos.' : 'Configura al menos una seña para empezar.');
@@ -309,7 +325,7 @@ export default function App() {
             captureFramesRef.current = [];
             setHandName('');
             if (missingFramesRef.current >= 5 && now - candidateRef.current.lastSeen > 160) {
-              candidateRef.current = { id: '', count: 0, since: 0, lastSeen: 0 };
+              candidateRef.current = emptyCandidate();
               lastRecognizedIdRef.current = null;
               setRecognized(null);
               setStatusMessage('No se detectan manos. Colócalas dentro del marco.');
@@ -341,12 +357,46 @@ export default function App() {
     };
   }, [stream, speak]);
 
+  const openCatalog = () => {
+    if (streamRef.current) stopCamera();
+    setMode('catalog');
+  };
+
+  const practiceCatalogSign = (label: string) => {
+    const existing = signs.find((sign) => labelKey(sign.label) === labelKey(label));
+    setUseFacePosition(false);
+    if (existing) {
+      setSelectedSignId(existing.id);
+    } else {
+      setNewLabel(label);
+      setNewUtterance('');
+    }
+    setMode('setup');
+    window.requestAnimationFrame(() => document.getElementById(existing ? 'sign-select' : 'sign-label')?.focus());
+  };
+
+  const importBackup = async (file: File) => {
+    setSaving(true);
+    try {
+      if (file.size > 25_000_000) throw new Error('La copia supera los 25 MB.');
+      const backup = parseBackup(JSON.parse(await file.text()));
+      const added = await mergeLibrary(backup);
+      await refreshLibrary();
+      setNotice(`Se añadieron ${added.signs} etiquetas y ${added.samples} ejemplos. Tus datos anteriores se conservaron.`);
+    } catch (error) {
+      setNotice(error instanceof SyntaxError ? 'El archivo no contiene JSON válido.'
+        : error instanceof Error ? error.message : 'No se pudo importar la copia.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const addSign = async (event: React.FormEvent) => {
     event.preventDefault();
     const label = newLabel.trim();
     const utterance = (newUtterance.trim() || label).trim();
     if (!label) return;
-    if (signs.some((sign) => sign.label.toLocaleLowerCase('es') === label.toLocaleLowerCase('es'))) {
+    if (signs.some((sign) => labelKey(sign.label) === labelKey(label))) {
       setNotice('Ya existe una seña con esa etiqueta.');
       return;
     }
@@ -418,7 +468,18 @@ export default function App() {
         setNotice('Mantén la seña quieta al terminar la cuenta e inténtalo otra vez.');
         return;
       }
-      void saveCapturedSample(sign, { ...latest, faceOffset: captureFacePosition ? latest.faceOffset : undefined });
+      const recent = frames.slice(-3);
+      // Choose the most representative frame without inventing a blended pose.
+      const representative = recent.reduce((best, frame) => {
+        const totalDistance = (entry: CaptureFrame) => recent.reduce(
+          (sum, other) => sum + rmsDistance(entry.features, other.features), 0,
+        );
+        return totalDistance(frame) < totalDistance(best) ? frame : best;
+      }, latest);
+      void saveCapturedSample(sign, {
+        ...representative,
+        faceOffset: captureFacePosition ? representative.faceOffset : undefined,
+      });
     }, 100);
   };
 
@@ -443,7 +504,7 @@ export default function App() {
 
   const clearRecognition = () => {
     lastRecognizedIdRef.current = null;
-    candidateRef.current = { id: '', count: 0, since: 0, lastSeen: 0 };
+    candidateRef.current = emptyCandidate();
     setRecognized(null);
     setStatusMessage('Listo para reconocer otra seña.');
   };
@@ -458,6 +519,7 @@ export default function App() {
         <nav className="tabs" aria-label="Secciones">
           <button className={mode === 'recognize' ? 'tab active' : 'tab'} onClick={() => setMode('recognize')}>Reconocer</button>
           <button className={mode === 'setup' ? 'tab active' : 'tab'} onClick={() => setMode('setup')}>Configurar señas</button>
+          <button className={mode === 'catalog' ? 'tab active' : 'tab'} onClick={openCatalog}>Catálogo LESSA</button>
         </nav>
         <div className="privacy-label"><span className="privacy-dot" /> Datos en este dispositivo</div>
       </header>
@@ -465,15 +527,17 @@ export default function App() {
       <section className="intro" id="inicio">
         <div>
           <p className="eyebrow">APOYO DE COMUNICACIÓN · LESSA</p>
-          <h1>{mode === 'recognize' ? 'Seña a texto y voz' : 'Agrega tus señas'}</h1>
-          <p className="intro-copy">{mode === 'recognize'
+          <h1>{mode === 'recognize' ? 'Seña a texto y voz' : mode === 'setup' ? 'Agrega tus señas' : 'Catálogo LESSA'}</h1>
+          {mode !== 'catalog' && <p className="intro-copy">{mode === 'recognize'
             ? 'Muestra una seña estática frente a la cámara para convertirla en texto y voz.'
-            : 'Crea una etiqueta y graba ejemplos de cómo haces esa seña. Se guardan solo en este navegador.'}</p>
+            : 'Crea una etiqueta y graba ejemplos de cómo haces esa seña. Se guardan en este navegador.'}</p>}
         </div>
-        <div className="prototype-note"><strong>Prototipo experimental</strong><span>Reconoce solo las señas que hayas agregado. No traduce conversaciones completas.</span></div>
+        <div className="prototype-note"><strong>Prototipo experimental</strong><span>Reconoce posturas de la biblioteca entrenada. El catálogo reúne material de consulta y práctica.</span></div>
       </section>
 
-      <div className="workspace">
+      {mode === 'catalog'
+        ? <Catalog signs={signs} sampleCounts={sampleCounts} onPractice={practiceCatalogSign} />
+        : <div className="workspace">
         <section className="camera-card" aria-label="Cámara y reconocimiento">
           <div className="section-heading">
             <div><span className="step-number">01</span><h2>Cámara</h2></div>
@@ -523,12 +587,25 @@ export default function App() {
           </label>
           <div className="library-summary"><strong>{signs.length}</strong> señas · <strong>{samples.length}</strong> ejemplos guardados</div>
         </section>
-      </div>
+      </div>}
 
       {mode === 'setup' && <section className="setup-card">
         <div className="section-heading setup-heading">
           <div><span className="step-number">03</span><div><h2>Configuración de la biblioteca</h2><p>Una etiqueta corresponde a una seña estática. Graba repeticiones separadas.</p></div></div>
-          <button className="text-button danger-text" onClick={resetLibrary} disabled={!signs.length || captureSeconds !== null || saving}>Borrar toda la biblioteca</button>
+          <div className="library-controls">
+            <button className="button secondary" disabled={!signs.length || saving}
+              onClick={() => downloadBackup({ version: 1, signs, samples })}>Exportar copia</button>
+            <button className="button secondary" disabled={captureSeconds !== null || saving}
+              onClick={() => backupInputRef.current?.click()}>Importar copia</button>
+            <input ref={backupInputRef} type="file" accept=".json,application/json" hidden
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (file) void importBackup(file);
+              }} />
+            <button className="text-button danger-text" onClick={resetLibrary}
+              disabled={!signs.length || captureSeconds !== null || saving}>Borrar toda la biblioteca</button>
+          </div>
         </div>
         <div className="setup-grid">
           <form className="new-sign-form" onSubmit={addSign}>

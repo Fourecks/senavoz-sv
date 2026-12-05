@@ -41,3 +41,11 @@ npm run build
 ```
 
 La arquitectura inicial usa React + TypeScript + Vite, MediaPipe Tasks Vision, un k-NN pequeño implementado en TypeScript, IndexedDB y la Web Speech API.
+
+
+## Catálogo y copias
+
+- **Catálogo LESSA** agrupa términos para consultar y preparar etiquetas. Enlaza al diccionario DEES-LESSA de la Universidad de El Salvador y a recursos de práctica. Sus entradas requieren ejemplos grabados para que la cámara pueda reconocerlas.
+- El sitio público trae una biblioteca inicial de 31 etiquetas y 365 ejemplos compartidos por el autor. Son coordenadas de la postura, sin fotos ni videos. Se incorporan una sola vez a cada navegador.
+- **Configurar señas → Exportar copia** descarga la biblioteca de ese navegador. **Importar copia** combina las etiquetas y ejemplos con los que ya existen. No los reemplaza.
+- Para confirmar una seña, la cámara espera una postura estable y descarta coincidencias demasiado cercanas entre sí. Haz una breve pausa entre señas.

@@ -174,6 +174,6 @@ function classify(
   const best = ranked[0];
   const gap = ranked[1] ? ranked[1].distance - best.distance : Number.POSITIVE_INFINITY;
   // Conservative starting limits; tune only with a held-out set of captures.
-  if (best.distance > 0.24 || (ranked[1] && gap < 0.025)) return null;
+  if (best.distance > 0.21 || (ranked[1] && gap < 0.04)) return null;
   return { ...best, gap };
 }
