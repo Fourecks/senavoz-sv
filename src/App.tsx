@@ -3,6 +3,7 @@ import { FaceLandmarker, FilesetResolver, HandLandmarker } from '@mediapipe/task
 import { clearLibrary, deleteSign, labelKey, listSamples, listSigns, mergeLibrary, saveSample, saveSign, type Sign, type SignSample } from './lib/db';
 import { describeFaceOffset, describeHands, predictHands, rmsDistance } from './lib/classifier';
 import { formatSpeechText } from './lib/speech';
+import { emptyCandidate, forgetUnseen, isStable, observeSign } from './lib/stability';
 import { downloadBackup, parseBackup } from './lib/backup';
 import Catalog from './Catalog';
 
@@ -14,9 +15,6 @@ const HAND_LINES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10]
 
 type Mode = 'recognize' | 'setup' | 'catalog';
 
-const emptyCandidate = () => ({ id: '', count: 0, since: 0, lastSeen: 0, position: [] as number[] });
-const STABLE_SIGN_MS = 340;
-const MAX_MOTION = 0.014;
 type CaptureFrame = { features: number[]; faceOffset?: number[]; hand: string; count: number; time: number };
 
 const CAPTURE_DELAY_MS = 3000;
@@ -288,21 +286,9 @@ export default function App() {
             if (modeRef.current === 'recognize') {
               const prediction = predictHands(hands, features, faceOffset, face, width / height, signsRef.current, samplesRef.current);
               if (prediction) {
-                const position = [...hands].sort((a, b) => a.side.localeCompare(b.side)).flatMap(({ points }) =>
-                  [0, 5, 8, 12, 17, 20].flatMap((index) => [points[index].x, points[index].y]),
-                );
-                const candidate = candidateRef.current;
-                const stable = candidate.id === prediction.sign.id && now - candidate.lastSeen <= 150
-                  && rmsDistance(position, candidate.position) <= MAX_MOTION;
-                if (stable) {
-                  candidate.count += 1;
-                  candidate.lastSeen = now;
-                } else {
-                  candidateRef.current = { id: prediction.sign.id, count: 1, since: now, lastSeen: now, position };
-                }
-                if (candidateRef.current.count >= 6
-                  && now - candidateRef.current.since >= STABLE_SIGN_MS
-                  && prediction.sign.id !== lastRecognizedIdRef.current) {
+                const candidate = observeSign(candidateRef.current, prediction.sign.id, prediction.position, now);
+                candidateRef.current = candidate;
+                if (isStable(candidate, now) && prediction.sign.id !== lastRecognizedIdRef.current) {
                   lastRecognizedIdRef.current = prediction.sign.id;
                   setRecognized(prediction.sign);
                   setStatusMessage(autoSpeakRef.current
@@ -311,9 +297,7 @@ export default function App() {
                   if (autoSpeakRef.current) speak(prediction.sign.utterance, false);
                 }
               } else {
-                if (now - candidateRef.current.lastSeen > 150) {
-                  candidateRef.current = emptyCandidate();
-                }
+                candidateRef.current = forgetUnseen(candidateRef.current, now);
                 if (!lastRecognizedIdRef.current) {
                   setStatusMessage(samplesRef.current.length ? 'No estoy seguro. Prueba otra vez o agrega ejemplos.' : 'Configura al menos una seña para empezar.');
                 }

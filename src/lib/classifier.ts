@@ -2,6 +2,8 @@ import type { Sign, SignSample } from './db';
 
 export type Prediction = { sign: Sign; distance: number; gap: number } | null;
 
+type TrackedPrediction = NonNullable<Prediction> & { position: number[] };
+
 type Point = { x: number; y: number; z: number };
 export type DetectedHand = { points: Point[]; side: string };
 
@@ -69,6 +71,16 @@ export function rmsDistance(a: number[], b: number[]): number {
   return Math.sqrt(sum / a.length);
 }
 
+function tracked(prediction: NonNullable<Prediction>, hands: DetectedHand[]): TrackedPrediction {
+  const ordered = [...hands].sort((a, b) => a.side.localeCompare(b.side));
+  return {
+    ...prediction,
+    position: ordered.flatMap(({ points }) => [0, 5, 8, 12, 17, 20].flatMap(
+      (index) => [points[index].x, points[index].y],
+    )),
+  };
+}
+
 export function predictHands(
   hands: DetectedHand[],
   features: number[] | null,
@@ -77,13 +89,13 @@ export function predictHands(
   aspectRatio: number,
   signs: Sign[],
   samples: SignSample[],
-): Prediction {
+): TrackedPrediction | null {
   if (hands.length === 2 && features) {
     const pair = predict(features, signs, samples, faceOffset);
-    if (pair) return pair;
+    if (pair) return tracked(pair, hands);
   }
 
-  let match: Prediction = null;
+  let match: TrackedPrediction | null = null;
   for (const hand of hands) {
     const shape = hands.length === 1 && features ? features : normalizeLandmarks(hand.points, hand.side);
     const position = hands.length === 1 ? faceOffset : face && describeFaceOffset([hand], face, aspectRatio);
@@ -94,7 +106,7 @@ export function predictHands(
     if (!candidate) continue;
     // Two different one-hand matches in the same frame are ambiguous.
     if (match && match.sign.id !== candidate.sign.id) return null;
-    if (!match || candidate.distance < match.distance) match = candidate;
+    if (!match || candidate.distance < match.distance) match = tracked(candidate, [hand]);
   }
   return match;
 }
@@ -174,6 +186,6 @@ function classify(
   const best = ranked[0];
   const gap = ranked[1] ? ranked[1].distance - best.distance : Number.POSITIVE_INFINITY;
   // Conservative starting limits; tune only with a held-out set of captures.
-  if (best.distance > 0.21 || (ranked[1] && gap < 0.04)) return null;
+  if (best.distance > 0.22 || (ranked[1] && gap < 0.035)) return null;
   return { ...best, gap };
 }
