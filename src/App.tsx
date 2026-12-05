@@ -57,6 +57,7 @@ export default function App() {
   const [useFacePosition, setUseFacePosition] = useState(false);
   const [faceStatus, setFaceStatus] = useState<'loading' | 'ready' | 'error'>('loading');
   const [captureSeconds, setCaptureSeconds] = useState<number | null>(null);
+  const [capturePending, setCapturePending] = useState(false);
   const [signs, setSigns] = useState<Sign[]>([]);
   const [samples, setSamples] = useState<SignSample[]>([]);
   const [newLabel, setNewLabel] = useState('');
@@ -118,6 +119,7 @@ export default function App() {
 
   const startCamera = async () => {
     setCameraError('');
+    setFaceStatus('loading');
     setCameraLoading(true);
     try {
       const nextStream = await navigator.mediaDevices.getUserMedia({
@@ -147,10 +149,11 @@ export default function App() {
   const cancelCapture = useCallback(() => {
     if (captureTimerRef.current !== null) window.clearInterval(captureTimerRef.current);
     captureTimerRef.current = null;
+    setCapturePending(false);
     setCaptureSeconds(null);
   }, []);
 
-  useEffect(() => cancelCapture, [cancelCapture, mode, stream, selectedSignId, captureHandCount, captureFacePosition, captureKind]);
+  useEffect(() => cancelCapture, [cancelCapture, mode, selectedSignId, captureHandCount, captureFacePosition, captureKind]);
 
   const stopCamera = useCallback(() => {
     cancelCapture();
@@ -457,7 +460,7 @@ export default function App() {
     setNotice(`Se creó “${label}”. Ahora graba varios ejemplos separados.`);
   };
 
-  const saveCapturedSample = async (sign: Sign, frame: Pick<CaptureFrame, 'features' | 'faceOffset' | 'hand'>, motion?: number[][]) => {
+  const saveCapturedSample = useCallback(async (sign: Sign, frame: Pick<CaptureFrame, 'features' | 'faceOffset' | 'hand'>, motion?: number[][]) => {
     setSaving(true);
     try {
       const sample: SignSample = {
@@ -477,13 +480,14 @@ export default function App() {
     } finally {
       setSaving(false);
     }
-  };
+  }, [refreshLibrary]);
 
-  const startCapture = () => {
+  const startCapture = useCallback(() => {
     if (!selectedSign || modelStatus !== 'ready' || saving || captureTimerRef.current !== null) return;
     if (captureFacePosition && faceStatus !== 'ready') return;
     const sign = selectedSign;
     const deadline = performance.now() + CAPTURE_DELAY_MS;
+    setCapturePending(false);
     setNotice('');
     setCaptureSeconds(Math.ceil(CAPTURE_DELAY_MS / 1000));
     captureTimerRef.current = window.setInterval(() => {
@@ -551,6 +555,28 @@ export default function App() {
         faceOffset: captureFacePosition ? representative.faceOffset : undefined,
       });
     }, 100);
+  }, [cancelCapture, captureFacePosition, captureHandCount, captureKind, faceStatus, modelStatus, saveCapturedSample, saving, selectedSign]);
+
+  useEffect(() => {
+    if (!capturePending || cameraLoading) return;
+    if (cameraError || modelStatus === 'error' || (captureFacePosition && faceStatus === 'error')) {
+      setCapturePending(false);
+      return;
+    }
+    if (modelStatus === 'ready' && (!captureFacePosition || faceStatus === 'ready')) startCapture();
+  }, [cameraError, cameraLoading, captureFacePosition, capturePending, faceStatus, modelStatus, startCapture]);
+
+  const requestCapture = () => {
+    if (!selectedSign || saving || capturePending || captureTimerRef.current !== null) return;
+    if (modelStatus === 'ready' && (!captureFacePosition || faceStatus === 'ready')) {
+      startCapture();
+      return;
+    }
+
+    const shouldRestart = modelStatus === 'error' || (captureFacePosition && faceStatus === 'error');
+    if (shouldRestart) stopCamera();
+    setCapturePending(true);
+    if (shouldRestart || (!streamRef.current && !cameraLoading)) void startCamera();
   };
 
   const removeSign = async (sign: Sign) => {
@@ -737,10 +763,19 @@ export default function App() {
               <p className="capture-instructions">{captureKind === 'motion'
                 ? 'Coloca las manos en la posición inicial. Cuando aparezca «Grabando», haz el movimiento una vez.'
                 : 'Inicia la cuenta y mantén la seña quieta hasta que termine. Repite para agregar más ejemplos.'}</p>
-              {captureSeconds !== null
-                ? <button className="button secondary capture-button" onClick={cancelCapture}>Cancelar {captureSeconds === 0 ? 'grabación' : 'captura (' + captureSeconds + ')'}</button>
-                : <button className="button primary capture-button" onClick={startCapture}
-                    disabled={!selectedSign || modelStatus !== 'ready' || saving || (captureFacePosition && faceStatus !== 'ready')}>
+              {capturePending && <p className="form-help" role="status">
+                {cameraLoading ? 'Permite el acceso a la cámara para iniciar la cuenta.'
+                  : 'Preparando la cámara. La cuenta comenzará en cuanto esté lista.'}
+              </p>}
+              {cameraError && <p className="form-help" role="status">{cameraError}</p>}
+              {modelStatus === 'error' && <p className="form-help" role="status">
+                No se pudo cargar el detector de manos. Pulsa Capturar para volver a intentarlo.
+              </p>}
+              {capturePending || captureSeconds !== null
+                ? <button type="button" className="button secondary capture-button" onClick={cancelCapture}>
+                    {capturePending ? 'Cancelar espera' : captureSeconds === 0 ? 'Cancelar grabación' : `Cancelar captura (${captureSeconds})`}
+                  </button>
+                : <button type="button" className="button primary capture-button" onClick={requestCapture} disabled={!selectedSign || saving}>
                     {saving ? 'Guardando…' : 'Capturar en 3 segundos'}
                   </button>}
             </> : <div className="empty-library">Crea una etiqueta para comenzar a guardar ejemplos.</div>}
