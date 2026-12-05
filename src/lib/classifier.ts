@@ -2,7 +2,8 @@ import type { Sign, SignSample } from './db';
 
 export type Prediction = { sign: Sign; distance: number; gap: number } | null;
 
-type TrackedPrediction = NonNullable<Prediction> & { position: number[] };
+export type RecognitionSensitivity = 'responsive' | 'precise';
+export type TrackedPrediction = NonNullable<Prediction> & { position: number[] };
 
 type Point = { x: number; y: number; z: number };
 export type DetectedHand = { points: Point[]; side: string };
@@ -89,9 +90,10 @@ export function predictHands(
   aspectRatio: number,
   signs: Sign[],
   samples: SignSample[],
+  sensitivity: RecognitionSensitivity,
 ): TrackedPrediction | null {
   if (hands.length === 2 && features) {
-    const pair = predict(features, signs, samples, faceOffset);
+    const pair = predict(features, signs, samples, sensitivity, faceOffset);
     if (pair) return tracked(pair, hands);
   }
 
@@ -102,7 +104,7 @@ export function predictHands(
     const [wrist, knuckle] = [hand.points[0], hand.points[9]];
     const palmSize = Math.hypot((knuckle.x - wrist.x) * aspectRatio, knuckle.y - wrist.y);
     const side = hand.side === 'Left' ? 'Mano izquierda' : hand.side === 'Right' ? 'Mano derecha' : undefined;
-    const candidate = predict(shape, signs, samples, position, side, palmSize < 0.07);
+    const candidate = predict(shape, signs, samples, sensitivity, position, side, palmSize < 0.07);
     if (!candidate) continue;
     // Two different one-hand matches in the same frame are ambiguous.
     if (match && match.sign.id !== candidate.sign.id) return null;
@@ -113,13 +115,13 @@ export function predictHands(
 
 function predict(
   features: number[], signs: Sign[], samples: SignSample[],
-  faceOffset?: number[], hand?: string, distant = false,
+  sensitivity: RecognitionSensitivity, faceOffset?: number[], hand?: string, distant = false,
 ): Prediction {
   if (faceOffset) {
-    const spatial = classify(features, signs, samples, distant, faceOffset, hand);
+    const spatial = classify(features, signs, samples, sensitivity, distant, faceOffset, hand);
     if (spatial) return spatial;
   }
-  return classify(features, signs, samples, distant);
+  return classify(features, signs, samples, sensitivity, distant);
 }
 
 // A small palm in the frame makes depth and the scale from one landmark noisier.
@@ -143,7 +145,7 @@ function distantPoseDistance(features: number[], sample: number[]): number {
 
 function classify(
   features: number[], signs: Sign[], samples: SignSample[],
-  distant: boolean, faceOffset?: number[], hand?: string,
+  sensitivity: RecognitionSensitivity, distant: boolean, faceOffset?: number[], hand?: string,
 ): Prediction {
   const signById = new Map(signs.map((sign) => [sign.id, sign]));
   const nearestBySign = new Map<string, number[]>();
@@ -185,7 +187,10 @@ function classify(
   if (!ranked.length) return null;
   const best = ranked[0];
   const gap = ranked[1] ? ranked[1].distance - best.distance : Number.POSITIVE_INFINITY;
-  // Conservative starting limits; tune only with a held-out set of captures.
-  if (best.distance > 0.22 || (ranked[1] && gap < 0.035)) return null;
+  // Facial position still needs a close match to distinguish signs with the same hand shape.
+  const relaxed = sensitivity === 'responsive' && !faceOffset;
+  const maxDistance = relaxed ? 0.24 : 0.22;
+  const minGap = relaxed ? 0.025 : 0.035;
+  if (best.distance > maxDistance || gap < minGap) return null;
   return { ...best, gap };
 }

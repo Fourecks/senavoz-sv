@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FaceLandmarker, FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
 import { clearLibrary, deleteSign, labelKey, listSamples, listSigns, mergeLibrary, saveSample, saveSign, type Sign, type SignSample } from './lib/db';
-import { describeFaceOffset, describeHands, predictHands, rmsDistance } from './lib/classifier';
+import { describeFaceOffset, describeHands, predictHands, rmsDistance, type RecognitionSensitivity } from './lib/classifier';
 import { formatSpeechText } from './lib/speech';
 import { emptyCandidate, forgetUnseen, isStable, observeSign } from './lib/stability';
 import { downloadBackup, parseBackup } from './lib/backup';
@@ -26,6 +26,7 @@ export default function App() {
   const landmarkerRef = useRef<HandLandmarker | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const candidateRef = useRef(emptyCandidate());
+  const sensitivityRef = useRef<RecognitionSensitivity>('responsive');
   const captureFramesRef = useRef<CaptureFrame[]>([]);
   const captureTimerRef = useRef<number | null>(null);
   const lastRecognizedIdRef = useRef<string | null>(null);
@@ -57,6 +58,7 @@ export default function App() {
   const [statusMessage, setStatusMessage] = useState('Activa la cámara para comenzar.');
   const [autoSpeak, setAutoSpeak] = useState(AUTO_SPEAK_DEFAULT);
   const [notice, setNotice] = useState('');
+  const [sensitivity, setSensitivity] = useState<RecognitionSensitivity>('responsive');
   const [saving, setSaving] = useState(false);
   const backupInputRef = useRef<HTMLInputElement>(null);
 
@@ -177,7 +179,7 @@ export default function App() {
             numHands: 2,
             minHandDetectionConfidence: 0.45,
             minHandPresenceConfidence: 0.5,
-            minTrackingConfidence: 0.5,
+            minTrackingConfidence: 0.4,
           });
         } catch {
           landmarker = await HandLandmarker.createFromOptions(vision, {
@@ -186,7 +188,7 @@ export default function App() {
             numHands: 2,
             minHandDetectionConfidence: 0.45,
             minHandPresenceConfidence: 0.5,
-            minTrackingConfidence: 0.5,
+            minTrackingConfidence: 0.4,
           });
         }
         if (cancelled) { landmarker.close(); return; }
@@ -284,11 +286,14 @@ export default function App() {
               }
             }
             if (modeRef.current === 'recognize') {
-              const prediction = predictHands(hands, features, faceOffset, face, width / height, signsRef.current, samplesRef.current);
+              const sensitivity = sensitivityRef.current;
+              const prediction = predictHands(
+                hands, features, faceOffset, face, width / height, signsRef.current, samplesRef.current, sensitivity,
+              );
               if (prediction) {
-                const candidate = observeSign(candidateRef.current, prediction.sign.id, prediction.position, now);
+                const candidate = observeSign(candidateRef.current, prediction, now, sensitivity);
                 candidateRef.current = candidate;
-                if (isStable(candidate, now) && prediction.sign.id !== lastRecognizedIdRef.current) {
+                if (isStable(candidate, now, sensitivity) && prediction.sign.id !== lastRecognizedIdRef.current) {
                   lastRecognizedIdRef.current = prediction.sign.id;
                   setRecognized(prediction.sign);
                   setStatusMessage(autoSpeakRef.current
@@ -298,8 +303,10 @@ export default function App() {
                 }
               } else {
                 candidateRef.current = forgetUnseen(candidateRef.current, now);
-                if (!lastRecognizedIdRef.current) {
-                  setStatusMessage(samplesRef.current.length ? 'No estoy seguro. Prueba otra vez o agrega ejemplos.' : 'Configura al menos una seña para empezar.');
+                if (!candidateRef.current.id) {
+                  setStatusMessage(samplesRef.current.length
+                    ? 'Mano visible. Todavía no hay una coincidencia clara.'
+                    : 'Configura al menos una seña para empezar.');
                 }
               }
             }
@@ -568,6 +575,18 @@ export default function App() {
             <input type="checkbox" checked={autoSpeak} onChange={(event) => setAutoSpeak(event.target.checked)} />
             <span className="toggle-control" />
             <span><strong>Hablar automáticamente</strong><small>Se activa cuando una seña queda estable.</small></span>
+          </label>
+          <label className="recognition-sensitivity">
+            Sensibilidad
+            <select value={sensitivity} onChange={(event) => {
+              const next = event.target.value === 'precise' ? 'precise' : 'responsive';
+              sensitivityRef.current = next;
+              candidateRef.current = emptyCandidate();
+              setSensitivity(next);
+            }}>
+              <option value="responsive">Ágil</option>
+              <option value="precise">Preciso</option>
+            </select>
           </label>
           <div className="library-summary"><strong>{signs.length}</strong> señas · <strong>{samples.length}</strong> ejemplos guardados</div>
         </section>

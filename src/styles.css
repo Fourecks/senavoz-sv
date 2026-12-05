@@ -181,3 +181,19 @@ h2 { margin: 0; font: 700 16px -apple-system, BlinkMacSystemFont, 'Segoe UI', sa
   .setup-heading { flex-wrap: wrap; }
   .library-controls { justify-content: flex-start; }
 }
+
+.recognition-sensitivity {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  font-size: 13px;
+}
+.recognition-sensitivity select {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: white;
+  padding: 5px 8px;
+  color: inherit;
+}
